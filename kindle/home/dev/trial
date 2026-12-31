@@ -1,0 +1,55 @@
+#!/bin/sh
+# Try a freshly built home on the Kindle without installing it.
+#
+#     dev/trial start    copy out/home to /tmp/home.trial and run it, with the
+#                        real home paused underneath
+#     dev/trial log      what the trial copy printed, and its exit code if it
+#                        has exited (Settings > Restart makes it exit 11)
+#     dev/trial stop     end the trial; the real home starts afresh
+#
+# While it runs, drive it with Inkwell's tap tool and look with dev/shot:
+#     dev/kindle-sh 'tap 536 90'                    a tap (here: the status strip)
+#     dev/kindle-sh 'tap drag 300 677 300 945 40'   a drag
+#     dev/kindle-sh 'tap power'                     the power button
+#
+# The real home is paused, not stopped, so own-init keeps waiting for it and
+# starts nothing in its place. Paused, it still collects every touch, so
+# `stop` kills it instead of letting it run on: it would act on all of them
+# at once. own-init starts a new one a second later.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+k=$here/kindle-sh
+case "$1" in
+start)
+    bin=$here/../out/home
+    sum=$(shasum -a 256 "$bin" | cut -d' ' -f1)
+    "$k" '
+        set -e
+        kill $(pidof home.trial) 2>/dev/null && sleep 1
+        cat > /tmp/home.trial.part
+        # A damaged copy must not be run: sh would take it for a script.
+        [ "$(sha256sum /tmp/home.trial.part | cut -d" " -f1)" = "'"$sum"'" ] || { rm -f /tmp/home.trial.part; echo "the copy arrived damaged" >&2; exit 1; }
+        chmod 755 /tmp/home.trial.part && mv /tmp/home.trial.part /tmp/home.trial
+        kill -STOP $(pidof home) 2>/dev/null || true
+        : > /tmp/home.trial.log
+        (/tmp/home.trial >>/tmp/home.trial.log 2>&1; echo "exit code $?" >>/tmp/home.trial.log) >/dev/null 2>&1 &
+        sleep 4
+        pidof home.trial >/dev/null && echo "the trial home is up" || { echo "the trial home died:"; cat /tmp/home.trial.log; }
+    ' < "$bin"
+    ;;
+log)
+    "$k" 'cat /tmp/home.trial.log 2>/dev/null' </dev/null
+    ;;
+stop)
+    "$k" '
+        kill $(pidof home.trial) 2>/dev/null
+        sleep 1
+        rm -f /tmp/home.trial /tmp/home.trial.log
+        for p in $(pidof home); do grep -q "^State:.T" /proc/$p/status && kill -KILL $p; done
+        sleep 3
+        pidof home >/dev/null && echo "the real home is back" || echo "home has not come back yet: check the Kindle"
+    ' </dev/null
+    ;;
+*)
+    sed -n '2,20p' "$0"; exit 1 ;;
+esac

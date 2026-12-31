@@ -1,0 +1,20 @@
+#!/bin/sh
+# Install (or re-install, after an Inkwell image update) the KOReader launcher
+# on the Kindle over USB, and add its home tile if it is missing.
+# Run from the Mac: kindle/koreader/install
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+for f in koreader liblipclua.lua powerwatch.py; do
+    "$root/bin/kindle-cp" "$here/$f" /tmp/
+done
+"$root/bin/kindle" '
+    set -e
+    mkdir -p /usr/local/share/koreader-inkwell
+    install -m 755 /tmp/koreader /usr/local/bin/koreader
+    install -m 644 /tmp/liblipclua.lua /tmp/powerwatch.py /usr/local/share/koreader-inkwell/
+    rm -f /tmp/koreader /tmp/liblipclua.lua /tmp/powerwatch.py
+    grep -q "^KOReader|" /etc/own/apps || printf "KOReader|crown|/usr/local/bin/koreader\n" >>/etc/own/apps
+    sync
+    ls -la /usr/local/bin/koreader /usr/local/share/koreader-inkwell/
+'

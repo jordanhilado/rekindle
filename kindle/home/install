@@ -1,0 +1,63 @@
+#!/bin/sh
+# Install (or re-install, after an Inkwell image update) the watch-LCD home
+# screen on the Kindle, or put Inkwell's own back.
+# Run from the Mac, over the USB cable or, without it, over Wi-Fi:
+#
+#     kindle/home/build              compile home.c into out/home first
+#     kindle/home/install            install or update
+#     kindle/home/install --remove   back to Inkwell's home screen
+#
+# Inkwell's own home is kept on the Kindle as /usr/local/bin/home.inkwell
+# the first time, and --remove moves it back. Both live inside alpine.img,
+# so an Inkwell image update brings the stock home back by itself: run this
+# again afterwards.
+#
+# The new home takes over at once unless an app is open on the Kindle (home
+# is waiting for it and stopping home would orphan it); then it takes over
+# the next time the Kindle restarts, or run this again from the home screen.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+# dev/kindle-sh reaches the Kindle (USB, else Wi-Fi) and leaves stdin alone,
+# so the program can be piped through it.
+kindle() { "$here/dev/kindle-sh" "$@"; }
+
+# Runs on the Kindle after either change: starts the home screen afresh.
+# own-init starts home again a second after it stops.
+restart='
+    pid=$(pidof home) || { echo "home is not running; it starts with the Kindle"; exit 0; }
+    if [ -n "$(pgrep -P "$pid")" ]; then
+        echo "an app is open on the Kindle: the change shows after a restart, or run this again from the home screen"
+    else
+        # a home paused by dev/trial has touches waiting: kill it outright
+        if grep -q "^State:.T" /proc/$pid/status; then kill -KILL "$pid"; else kill -TERM "$pid"; fi
+        sleep 3
+        pidof home >/dev/null && echo "home screen restarted" || echo "home has not come back yet: check the Kindle"
+    fi
+'
+
+if [ "$1" = --remove ]; then
+    kindle '
+        set -e
+        bin=/usr/local/bin
+        [ -x $bin/home.inkwell ] || { echo "nothing to remove: Inkwell'"'"'s own home is in place"; exit 0; }
+        mv $bin/home.inkwell $bin/home
+        sync
+        echo "removed: Inkwell'"'"'s own home screen is back"
+    '"$restart" </dev/null
+    exit
+fi
+
+[ -x "$here/out/home" ] || { echo "no out/home: run kindle/home/build first" >&2; exit 1; }
+sum=$(shasum -a 256 "$here/out/home" | cut -d' ' -f1)
+kindle '
+    set -e
+    bin=/usr/local/bin
+    cat > $bin/home.part
+    # Arrived whole? A damaged program must never become the home screen.
+    [ "$(sha256sum $bin/home.part | cut -d" " -f1)" = "'"$sum"'" ] || { rm -f $bin/home.part; echo "the copy arrived damaged; nothing changed" >&2; exit 1; }
+    chmod 755 $bin/home.part
+    [ -e $bin/home.inkwell ] || cp -p $bin/home $bin/home.inkwell
+    mv $bin/home.part $bin/home
+    sync
+    echo "installed: $(ls -l $bin/home | tr -s " " | cut -d" " -f5) bytes, Inkwell'"'"'s own kept as $bin/home.inkwell"
+'"$restart" < "$here/out/home"

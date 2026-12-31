@@ -1,0 +1,61 @@
+#!/bin/sh
+# Install (or re-install, after an Inkwell image update) the Monet sleep
+# screens on the Kindle: the screens from screens/ (kindle/sleep-art/build.py
+# makes them) and the hook that shows one each time the Kindle goes to sleep.
+# Run from the Mac, over the USB cable or, without it, over Wi-Fi:
+#
+#     kindle/sleep-art/install            install or update
+#     kindle/sleep-art/install --remove   back to Inkwell's night sky
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+wifi="$root/skills/kindle-send-wifi/scripts"
+if sudo -n nc -z -G2 192.168.15.244 2222 >/dev/null 2>&1; then
+    kindle="$root/bin/kindle"
+    send() { "$root/bin/kindle-cp" "$1" /mnt/us/linux/; }
+else
+    kindle="$wifi/kindle-wifi"
+    send() { KINDLE_DOCS=/mnt/us/linux/ "$wifi/kindle-send" "$1"; }
+fi
+
+if [ "$1" = --remove ]; then
+    exec "$kindle" '
+        set -e
+        [ -x /usr/local/bin/dashboard.inkwell ] && mv /usr/local/bin/dashboard.inkwell /usr/local/bin/dashboard
+        # The settings file stays if anything in it has been filled in.
+        grep -q "^[^#]*=" /mnt/us/linux/dashboard.conf 2>/dev/null || rm -f /mnt/us/linux/dashboard.conf
+        rm -rf /mnt/us/linux/sleep-art
+        sync
+        echo "removed: the sleep screen is the night sky again"
+    '
+fi
+
+ls "$here"/screens/*.raw >/dev/null 2>&1 || { echo "no screens yet: run kindle/sleep-art/build.py first" >&2; exit 1; }
+# One bundle, copied over and unpacked there.
+bundle=$(mktemp -d)/sleep-art.tar
+trap 'rm -rf "$(dirname "$bundle")"' EXIT
+(cd "$here" && COPYFILE_DISABLE=1 tar -cf "$bundle" dashboard-hook dashboard.conf screens/*.raw)
+send "$bundle"
+"$kindle" '
+    set -e
+    art=/mnt/us/linux/sleep-art new=/mnt/us/linux/sleep-art.new bin=/usr/local/bin
+    rm -rf "$new"
+    mkdir -p "$new" "$art"
+    tar -C "$new" -xf /mnt/us/linux/sleep-art.tar
+    rm -f /mnt/us/linux/sleep-art.tar
+    for f in "$new"/screens/*.raw; do
+        [ "$(wc -c <"$f")" -eq 1575424 ] || { echo "not a full screen: $f" >&2; exit 1; }
+    done
+    rm -f "$art"/*.raw "$art"/last "$art"/seen
+    mv "$new"/screens/*.raw "$art"/
+    # The real Dashboard steps aside once; from then on $bin/dashboard is the hook.
+    if [ "$(head -c 4 $bin/dashboard | tail -c 3)" = ELF ]; then cp -p $bin/dashboard $bin/dashboard.inkwell; fi
+    [ -x $bin/dashboard.inkwell ] || { echo "the real Dashboard is missing" >&2; exit 1; }
+    install -m 755 "$new/dashboard-hook" $bin/dashboard.new
+    mv $bin/dashboard.new $bin/dashboard
+    # Inkwell only asks for a sleep screen when this file exists. Never replace one that is there.
+    [ -e /mnt/us/linux/dashboard.conf ] || cp "$new/dashboard.conf" /mnt/us/linux/dashboard.conf
+    rm -rf "$new"
+    sync
+    ls -la $bin/dashboard $bin/dashboard.inkwell /mnt/us/linux/dashboard.conf "$art"
+'

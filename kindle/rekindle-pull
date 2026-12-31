@@ -1,0 +1,126 @@
+#!/bin/sh
+# rekindle-pull: the Kindle's side of the article mailbox.
+# Started at boot by /etc/own/rc.d/rekindle-pull (Inkwell's add-on hook).
+# While the Kindle is awake and online it asks the mailbox for new books
+# about once a minute, and straight after waking from sleep, downloads
+# them, and files each into the library with rekindle-add.
+#
+# It also tells the mailbox what is in the library (the files Books lists,
+# with reading progress), when that changes: after a delivery, and at most
+# every REPORT_SECONDS otherwise. A dashboard reads it from the mailbox.
+#
+# Config: /mnt/us/linux/rekindle/rekindle.conf
+#   MAILBOX_URL=https://...     TOKEN=...
+#   POLL_SECONDS=60  REPORT_SECONDS=300 (both optional)
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+B=/mnt/us/linux/rekindle
+CONF=$B/rekindle.conf
+LOG=$B/pull.log
+SEEN=$B/seen
+PIDF=/run/rekindle-pull.pid
+TAB=$(printf '\t')
+
+# One poller at a time.
+if [ -f $PIDF ] && kill -0 "$(cat $PIDF)" 2>/dev/null && [ "$(cat $PIDF)" != $$ ]; then exit 0; fi
+echo $$ > $PIDF
+mkdir -p $B/tmp
+rm -f $B/tmp/*.part
+
+log() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $LOG
+    if [ "$(wc -l < $LOG)" -gt 400 ]; then tail -n 200 $LOG > $LOG.new && mv -f $LOG.new $LOG; fi
+}
+
+online() { route -n | grep -q '^0\.0\.0\.0'; }
+
+api() { curl -fsS --connect-timeout 10 -H "Authorization: Bearer $TOKEN" -A "rekindle-kindle/0.1" "$@"; }
+
+# Returns 0 when the mailbox answered (with or without books), 1 otherwise.
+pull_once() {
+    list=$(api -m 30 "$MAILBOX_URL/list") || return 1
+    [ -n "$list" ] || return 0
+    printf '%s\n' "$list" | while IFS="$TAB" read -r id size name title; do
+        [ -n "$id" ] && [ -n "$name" ] || continue
+        case "$id" in *[!A-Za-z0-9_-]*) continue ;; esac
+        # The mailbox can lag a moment behind a delete; never fetch a book twice.
+        if grep -qx "$id" $SEEN 2>/dev/null; then
+            api -m 30 -X DELETE "$MAILBOX_URL/item/$id" >/dev/null 2>&1
+            continue
+        fi
+        tmp=$B/tmp/$id.part
+        if ! api -m 600 -o "$tmp" "$MAILBOX_URL/item/$id"; then rm -f "$tmp"; log "download failed: $name"; continue; fi
+        if [ "$(wc -c < "$tmp")" != "$size" ]; then rm -f "$tmp"; log "size mismatch: $name"; continue; fi
+        if sh $B/rekindle-add "$tmp" "$name" "$title" >/dev/null 2>>$LOG; then
+            echo "$id" >> $SEEN
+            log "got $name"
+            api -m 30 -X DELETE "$MAILBOX_URL/item/$id" >/dev/null 2>&1 || log "could not confirm $name"
+        else
+            rm -f "$tmp"
+            log "could not file $name"
+        fi
+    done
+    if [ -f $SEEN ] && [ "$(wc -l < $SEEN)" -gt 300 ]; then tail -n 150 $SEEN > $SEEN.new && mv -f $SEEN.new $SEEN; fi
+    return 0
+}
+
+# The library as Books sees it: supported files up to two folders deep in
+# documents, skipping hidden names and .sdr folders, joined with the reader
+# state Books keeps per book. One line per book:
+#   path  size  mtime  title  page  pages  opened
+# Sent only when it differs from what was sent last.
+report_library() {
+    files=$B/tmp/library.files
+    out=$B/tmp/library.tsv
+    ( cd /mnt/us/documents 2>/dev/null && find . -maxdepth 3 \( -name '.*' ! -name '.' -o -name '*.sdr' \) -prune -o -type f \
+        \( -iname '*.epub' -o -iname '*.pdf' -o -iname '*.txt' -o -iname '*.mobi' -o -iname '*.fb2' \
+           -o -iname '*.cbz' -o -iname '*.cbt' -o -iname '*.xps' \) \
+        -exec stat -c "%s$TAB%Y$TAB%n" {} + ) > $files 2>/dev/null
+    set -- /mnt/us/linux/reader/*.txt
+    [ -e "$1" ] || set --
+    awk -F"$TAB" -v OFS="$TAB" -v LIST="$files" '
+        FILENAME != LIST {
+            if (FNR == 1) cur = ""
+            k = $0; sub(/ .*/, "", k)
+            v = $0; sub(/^[^ ]* ?/, "", v)
+            if (k == "path") cur = v
+            else if (cur == "") next
+            else if (k == "title") T[cur] = v
+            else if (k == "page") P[cur] = v
+            else if (k == "pages") N[cur] = v
+            else if (k == "opened") O[cur] = v
+            next
+        }
+        $3 == "./My Clippings.txt" || $3 == "./JAILBROKEN.txt" { next }
+        { p = "/mnt/us/documents/" substr($3, 3); print substr($3, 3), $1, $2, T[p], P[p] + 0, N[p] + 0, O[p] + 0 }
+    ' "$@" "$files" > $out || return 1
+    sum=$(md5sum < $out | cut -d' ' -f1)
+    [ "$sum" = "$(cat $B/library.sum 2>/dev/null)" ] && return 0
+    api -m 60 -X PUT -H 'Content-Type: text/tab-separated-values' --data-binary @$out "$MAILBOX_URL/library" >/dev/null || return 1
+    echo "$sum" > $B/library.sum
+    return 0
+}
+
+# Tick every 5 s. A poll is due when POLL_SECONDS have passed, or as soon
+# as the clock has jumped (the Kindle slept: its processes were frozen).
+log "started"
+next=0
+next_report=0
+rm -f $B/library.sum
+last=$(date +%s)
+while :; do
+    now=$(date +%s)
+    [ $((now - last)) -gt 30 ] && next=0
+    last=$now
+    if [ "$now" -ge "$next" ] && [ -f $CONF ]; then
+        MAILBOX_URL= TOKEN= POLL_SECONDS=60 REPORT_SECONDS=300
+        . $CONF
+        if [ -n "$MAILBOX_URL" ] && [ -n "$TOKEN" ] && online && pull_once; then
+            next=$((now + POLL_SECONDS))
+            if [ -f $B/tmp/report.now ] || [ "$now" -ge "$next_report" ]; then
+                rm -f $B/tmp/report.now
+                if report_library; then next_report=$((now + REPORT_SECONDS)); else log "library report failed"; fi
+            fi
+        fi
+    fi
+    sleep 5
+done

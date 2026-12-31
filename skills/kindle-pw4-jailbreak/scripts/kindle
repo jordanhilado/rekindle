@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run a root command on a jailbroken Kindle PW4 (Inkwell/Alpine) over direct USB SSH.
+# IP/port are Inkwell defaults (rarely change).
+# Usage:  kindle 'uname -a'   |   echo 'df -h; free -m' | kindle sh
+# From a rekindle checkout the key is found by itself (keys/kindle_ed25519);
+# anywhere else, set KINDLE_KEY.
+REPO=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+KEY="${KINDLE_KEY:-$REPO/keys/kindle_ed25519}"
+IP=192.168.15.244
+PORT=2222
+exec sudo -n ssh -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=10 \
+  -o StrictHostKeyChecking=accept-new -p "$PORT" "root@$IP" "$@"

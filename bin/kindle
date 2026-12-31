@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run a command on the jailbroken Kindle (Inkwell/Alpine) as root over direct USB SSH.
+# Usage: kindle 'uname -a'   |   echo cmd | kindle 'sh -s'
+# The key is keys/kindle_ed25519 in this checkout, or $KINDLE_KEY.
+root=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)
+exec sudo -n ssh -i "${KINDLE_KEY:-$root/keys/kindle_ed25519}" \
+  -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+  -p 2222 root@192.168.15.244 "$@"

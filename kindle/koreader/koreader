@@ -1,0 +1,137 @@
+#!/bin/sh
+# koreader: run KOReader from Inkwell.
+#
+# Installed inside alpine.img (re-install after an Inkwell image update):
+#   /usr/local/bin/koreader                          this script
+#   /usr/local/share/koreader-inkwell/liblipclua.lua  stand-in for Amazon's LIPC
+#   /usr/local/share/koreader-inkwell/powerwatch.py   sleep and wake
+# and listed in /etc/own/apps so it has a home tile. It runs the same install
+# the stock Kindle UI uses, /mnt/us/koreader, so settings and reading
+# positions are shared between the two.
+#
+# What keeps KOReader from running under Inkwell as installed, and what this
+# does about each:
+#   - Alpine is musl and KOReader is built for glibc. The stock Kindle root
+#     (PID 1's root) has glibc, so the reader runs chrooted into it.
+#   - Inkwell mounts the user store noexec. Inside the stock root /mnt/us is
+#     an empty directory, so the store is bind-mounted there with exec for as
+#     long as KOReader runs, and unmounted again on exit.
+#   - KOReader's own koreader.sh must not be used here: on exit it runs
+#     `start` on Amazon's services (otaupd, otav3, ...), which Inkwell never
+#     started. This script only runs reader.lua.
+#   - None of Amazon's daemons run (no lipcd, powerd, wifid). liblipclua.lua
+#     answers for them from sysfs, and powerwatch.py does powerd's job of
+#     sleeping and waking, the way Inkwell's own apps do.
+#   - The stock root has no DNS settings under Inkwell, so KOReader could not
+#     resolve any hostname. Its resolv.conf is linked to Inkwell's.
+#
+# Always exits 0: Inkwell's home screen treats an app's exit codes 10-12 as
+# "power off", "restart" and "go to the Kindle UI".
+
+SHARE=/usr/local/share/koreader-inkwell
+STOCK=/proc/1/root
+# Paths as seen from inside the stock root.
+SELF_IN_STOCK=/mnt/own/usr/local/bin/koreader
+SHARE_IN_STOCK=/mnt/own$SHARE
+STORE_IN_STOCK=/mnt/own/mnt/us
+RUN=/var/tmp/koreader-inkwell
+
+if [ "$1" != "--inner" ]; then
+    # Alpine side: the FIFOs, the sleep watcher, then KOReader itself.
+    mkdir -p "$STOCK$RUN"
+    rm -f "$STOCK$RUN/events" "$STOCK$RUN/requests"
+    mkfifo "$STOCK$RUN/events" "$STOCK$RUN/requests"
+    pkill -f "^python3 $SHARE/powerwatch.py" 2>/dev/null
+    python3 "$SHARE/powerwatch.py" "$STOCK$RUN" &
+    watcher=$!
+    trap 'kill "$inner" 2>/dev/null' TERM INT HUP
+    chroot "$STOCK" /bin/sh "$SELF_IN_STOCK" --inner &
+    inner=$!
+    wait "$inner"
+    # A trapped signal interrupts the first wait; this one lets the inner
+    # script finish unmounting.
+    wait "$inner" 2>/dev/null
+    kill "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    rm -f "$STOCK$RUN/events" "$STOCK$RUN/requests"
+    exit 0
+fi
+
+# Stock side.
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+mounted=no
+if ! mountpoint -q /mnt/us; then
+    # -i and an explicit source keep mount away from the stock fstab, whose
+    # /mnt/us entry is Amazon's fuse overlay.
+    mount -i -o bind "$STORE_IN_STOCK" /mnt/us || exit 1
+    mounted=yes
+    mount -i -o remount,bind,exec "$STORE_IN_STOCK" /mnt/us || { umount -i /mnt/us; exit 1; }
+fi
+
+cleanup() {
+    cd /
+    [ "$linked_dns" = yes ] && rm -f /var/run/resolv.conf
+    [ -f "$RUN/shim.pid" ] && kill "$(cat "$RUN/shim.pid")" 2>/dev/null
+    rm -f "$RUN/shim.pid"
+    [ "$mounted" = yes ] && umount -i /mnt/us
+}
+trap 'kill "$child" 2>/dev/null' TERM INT HUP
+
+# Name lookups happen in this root, whose /etc/resolv.conf points at a file
+# Amazon's network daemons would write. Point that at the one Inkwell's DHCP
+# client keeps up to date, so it follows the Kindle between networks.
+linked_dns=no
+if [ ! -e /var/run/resolv.conf ] && [ ! -L /var/run/resolv.conf ]; then
+    ln -s /mnt/own/etc/resolv.conf /var/run/resolv.conf && linked_dns=yes
+fi
+
+cd /mnt/us/koreader || { cleanup; exit 1; }
+
+export LC_ALL="en_US.UTF-8"
+export KOREADER_DIR=/mnt/us/koreader
+export STARDICT_DATA_DIR="data/dict"
+export EXT_FONT_DIR="/usr/java/lib/fonts;/mnt/us/fonts;/var/local/font/mnt;/mnt/us/linkfonts/fonts"
+# There is no framework, window manager or Java VM to pause or resume.
+export STOP_FRAMEWORK=no AWESOME_STOPPED=no CVM_STOPPED=no VOLUMD_STOPPED=no
+# Lua modules are found before C ones, so this puts our liblipclua.lua in
+# front of the real binding. ";;" keeps Lua's default path after it.
+export LUA_PATH="$SHARE_IN_STOCK/?.lua;;"
+
+# KOReader hears about sleep, wake and charging by running Amazon's
+# lipc-wait-event and reading its output. With no powerd that program exits at
+# once, and KOReader then spins on the closed pipe, writing megabytes of log
+# per second. This stand-in relays powerwatch.py's lines instead. Opening the
+# FIFO read-write means it never sees end-of-file.
+cat >"$RUN/lipc-wait-event" <<SHIM
+#!/bin/sh
+echo \$\$ >$RUN/shim.pid
+exec cat <>$RUN/events
+SHIM
+chmod 755 "$RUN/lipc-wait-event"
+PATH="$RUN:$PATH"
+
+# KOReader compares this copy with koreader.sh to notice an updated start
+# script; without it every launch opens with a "startup script has been
+# updated" dialog. The copy is only compared, never run.
+cp -pf koreader.sh /var/tmp/koreader.sh
+
+if [ -e crash.log ]; then
+    tail -c 500000 crash.log >crash.log.new
+    mv -f crash.log.new crash.log
+fi
+
+# 85 is KOReader asking to be restarted (its "Restart KOReader" menu entry).
+rc=85
+while [ "$rc" -eq 85 ]; do
+    ./reader.lua >>crash.log 2>&1 &
+    child=$!
+    wait "$child"
+    rc=$?
+    # A trapped signal interrupts wait; collect the reader before going on.
+    [ "$rc" -gt 128 ] && { wait "$child" 2>/dev/null; rc=0; }
+done
+
+cleanup
+exit 0

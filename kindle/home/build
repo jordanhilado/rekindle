@@ -1,0 +1,39 @@
+#!/bin/sh
+# Cross-compiles the home screen for the Kindle (armv7 hard-float, musl, one
+# static binary), the way Inkwell's own tools/kcc does.
+#
+#     kindle/home/build            our home.c         -> out/home
+#     kindle/home/build --stock    Inkwell's home.c   -> out/home.stock
+#
+# Needs clang with the ARM target and ld.lld: brew install llvm lld.
+# The first run downloads a small sysroot (musl, the kernel headers and
+# compiler-rt, from Alpine's armv7 packages) into .sysroot/.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
+ALPINE=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/armv7
+SYS=$here/.sysroot
+PATH=/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:$PATH
+
+if [ ! -f "$SYS/usr/lib/libc.a" ]; then
+    mkdir -p "$SYS/apk"
+    curl -fsSL --retry 3 "$ALPINE/APKINDEX.tar.gz" | tar -xzOf - APKINDEX > "$SYS/apk/APKINDEX"
+    for p in musl musl-dev linux-headers compiler-rt; do
+        v=$(awk -v p="$p" 'BEGIN { RS = ""; FS = "\n" } { n = v = ""; for (i = 1; i <= NF; i++) { if ($i ~ /^P:/) n = substr($i, 3); if ($i ~ /^V:/) v = substr($i, 3) } if (n == p) { print v; exit } }' "$SYS/apk/APKINDEX")
+        [ -n "$v" ] || { echo "no $p in Alpine's index" >&2; exit 1; }
+        echo "fetching $p-$v"
+        curl -fsSL --retry 3 -o "$SYS/apk/$p.apk" "$ALPINE/$p-$v.apk"
+        tar -xzf "$SYS/apk/$p.apk" -C "$SYS" --exclude '.SIGN*' --exclude '.PKGINFO' --exclude '.pre-*' --exclude '.post-*' --exclude '.trigger' 2>/dev/null
+    done
+fi
+RT=$(ls "$SYS"/usr/lib/llvm*/lib/clang/*/lib/armv7-alpine-linux-musleabihf/libclang_rt.builtins-armhf.a | head -n 1)
+
+src=home.c out=out/home
+[ "$1" = --stock ] && src=inkwell/home.c out=out/home.stock
+mkdir -p out
+clang --target=armv7-alpine-linux-musleabihf -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard \
+    --sysroot="$SYS" -isystem "$SYS/usr/include" -fuse-ld=lld -static -nostdlib -O2 -Wall \
+    "$SYS/usr/lib/crt1.o" "$SYS/usr/lib/crti.o" \
+    -Iinkwell -Wno-unused-function -s -fstack-protector-strong -o "$out" "$src" \
+    "$SYS/usr/lib/libc.a" "$RT" "$SYS/usr/lib/crtn.o"
+ls -l "$out"

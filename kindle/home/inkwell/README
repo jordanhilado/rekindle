@@ -1,0 +1,11 @@
+Files from Inkwell (https://github.com/pragyaangaur/inkwell, MIT, see LICENSE).
+They were copied unchanged from https://github.com/MrGenom/Inkwell-pw4
+at commit 50292d4 (release v1.2.3-pw4, the image on the Kindle):
+
+  eink.h gfx.h ui.h icons.h sleep.h board.h   src/ui/
+  stb_truetype.h                              third_party/stb/
+  home.c                                      src/ui/home.c, the stock home screen
+
+../home.c is our home screen. It includes these headers as they are, so the
+screen, touch, sleep and font code is the same code every Inkwell app runs.
+After an Inkwell update, copy the new versions here before rebuilding.

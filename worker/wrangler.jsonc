@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rekindle-mailbox",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "r2_buckets": [{ "binding": "BOX", "bucket_name": "rekindle-mailbox" }]
+  // The bearer token is a secret, not config:  wrangler secret put TOKEN
+}

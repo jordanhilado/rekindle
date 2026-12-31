@@ -1,0 +1,51 @@
+#!/bin/sh
+# rekindle-add: file a book into Inkwell's library.
+#   rekindle-add <file> <name> [title]
+# Moves <file> to /mnt/us/documents/Reading/Articles/<name> and, for a book Inkwell
+# has not seen, writes its reader state so that Books lists it first, under
+# its real title, marked "new". (Books sorts by last-opened and titles an
+# unopened file by its file name; the state file is how it remembers both.)
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+SRC=$1
+NAME=${2##*/}
+TITLE=${3:-}
+DIR=/mnt/us/documents/Reading/Articles
+STATE_DIR=/mnt/us/linux/reader
+
+case "$NAME" in "" | .*) echo "rekindle-add: bad name" >&2; exit 2 ;; esac
+TITLE=$(printf '%s' "$TITLE" | tr '\t\r\n' '   ')
+
+# Books names a state file after the FNV-1a hash of the book's path.
+fnv() {
+    h=2166136261
+    for b in $(printf '%s' "$1" | od -An -v -tu1); do
+        h=$(( ((h ^ b) * 16777619) & 4294967295 ))
+    done
+    printf '%08x' "$h"
+}
+
+mkdir -p "$DIR" "$STATE_DIR"
+dest="$DIR/$NAME"
+mv -f "$SRC" "$dest"
+
+state="$STATE_DIR/$(fnv "$dest").txt"
+if [ ! -f "$state" ] && [ -n "$TITLE" ]; then
+    # Start at the font size of the last EPUB that was read.
+    em=30
+    for f in $(ls -t "$STATE_DIR"/*.txt 2>/dev/null); do
+        if grep -qi '^path .*\.epub$' "$f"; then
+            e=$(sed -n 's/^em //p' "$f" | head -n 1)
+            [ "${e:-0}" -ge 20 ] 2>/dev/null && em=$e
+            break
+        fi
+    done
+    printf 'path %s\ntitle %s\npage 0\npages 0\nem %s\nmode 0\nopened %s\n' \
+        "$dest" "$TITLE" "$em" "$(date +%s)" > "$state.new"
+    mv -f "$state.new" "$state"
+fi
+# Ask the poller to tell the mailbox the library changed.
+: > /mnt/us/linux/rekindle/tmp/report.now 2>/dev/null || true
+sync
+echo "added $NAME"

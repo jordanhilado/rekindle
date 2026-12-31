@@ -1,0 +1,7 @@
+#!/bin/sh
+# Copy a local file to the Kindle. Usage: kindle-cp <localfile> [remote=/mnt/us/documents/]
+# The key is keys/kindle_ed25519 in this checkout, or $KINDLE_KEY.
+root=$(CDPATH= cd "$(dirname "$0")/.." && pwd -P)
+exec sudo -n scp -i "${KINDLE_KEY:-$root/keys/kindle_ed25519}" \
+  -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -p -P 2222 \
+  "$1" root@192.168.15.244:"${2:-/mnt/us/documents/}"

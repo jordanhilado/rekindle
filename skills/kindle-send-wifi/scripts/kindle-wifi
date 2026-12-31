@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run a root command on the Kindle over Wi-Fi (no cable). No args → interactive shell.
+# Usage:  kindle-wifi 'df -h /mnt/us'   |   kindle-wifi 'ls /mnt/us/documents'   |   kindle-wifi
+#
+# Uses a plain socket when it can; if a VPN (e.g. Tailscale) is blocking non-root LAN access,
+# it automatically falls back to `sudo -n` (needs passwordless sudo).
+# Env: KINDLE_IP, KINDLE_KEY, KINDLE_WIFI_PORT (see kindle-wifi-ip).
+set -u
+DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+REPO=$(CDPATH= cd "$DIR/../../.." && pwd -P)
+KEY="${KINDLE_KEY:-$REPO/keys/kindle_ed25519}"
+PORT="${KINDLE_WIFI_PORT:-2022}"
+
+IP=$("$DIR/kindle-wifi-ip") || exit 1
+
+# direct if a non-root socket can reach it; else root (VPN scoped-routing workaround)
+PFX=
+nc -z -G2 -w2 "$IP" "$PORT" >/dev/null 2>&1 || PFX="sudo -n"
+
+exec $PFX ssh -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=10 \
+  -o StrictHostKeyChecking=accept-new -p "$PORT" "root@$IP" "$@"

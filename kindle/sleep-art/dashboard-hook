@@ -1,0 +1,40 @@
+#!/bin/sh
+# The Kindle's sleep screen: a Claude Monet painting in place of Inkwell's
+# night sky. Installed as /usr/local/bin/dashboard by kindle/sleep-art/install.
+#
+# Inkwell's sleep screen is built into every one of its apps (src/ui/sleep.h
+# in its repository), and has one way in: when linux/dashboard.conf exists,
+# the app going to sleep runs "/usr/local/bin/dashboard --sleep" first. If
+# that exits 0, whatever it drew into the framebuffer is the sleep screen;
+# otherwise the night sky is. This takes the Dashboard's place there and
+# hands everything else on to the real Dashboard, moved to dashboard.inkwell.
+#
+# The screens are made on the Mac by kindle/sleep-art/build.py, already in
+# the framebuffer's layout (1448 rows of 1088 grey bytes), words included.
+# Inkwell still adds "SSH over Wi-Fi stays on" itself, and refreshes.
+real=/usr/local/bin/dashboard.inkwell
+art=/mnt/us/linux/sleep-art
+
+if [ "$1" = --sleep ]; then
+    # sleep_screen = yes in dashboard.conf still means the Dashboard.
+    "$real" --sleep && exit 0
+    all=$(ls "$art"/*.raw 2>/dev/null)
+    if [ -n "$all" ] && [ "$(cat /sys/class/graphics/fb0/stride)" = 1088 ]; then
+        # A random painting that has not had its turn yet. Once they all
+        # have, start over, but not with the one shown last.
+        seen=$art/seen left=$all
+        [ -s "$seen" ] && left=$(echo "$all" | grep -vxFf "$seen")
+        if [ -z "$left" ]; then
+            tail -n 1 "$seen" >"$seen.new" && mv "$seen.new" "$seen"
+            left=$(echo "$all" | grep -vxFf "$seen")
+            [ -n "$left" ] || left=$all
+        fi
+        pick=$(echo "$left" | sed -n "$(( RANDOM % $(echo "$left" | wc -l) + 1 ))p")
+        if [ "$(wc -c <"$pick")" -eq 1575424 ] && cat "$pick" >/dev/fb0; then
+            echo "$pick" >>"$seen"
+            exit 0
+        fi
+    fi
+    exit 3 # the night sky
+fi
+exec "$real" "$@"

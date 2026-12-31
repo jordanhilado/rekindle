@@ -1,0 +1,22 @@
+#!/bin/sh
+# Run a root command on the Kindle, over the USB cable when it is plugged in
+# and over Wi-Fi when not, leaving stdin alone so a file can be piped through:
+#
+#     dev/kindle-sh 'uname -a'
+#     dev/kindle-sh 'cat > /tmp/thing' < thing
+#
+# Use this, not skills/kindle-send-wifi/scripts/kindle-wifi, when piping: that
+# one looks the Kindle's address up with an ssh that reads stdin, and the
+# first 24 KB of whatever is piped never arrives.
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+key=${KINDLE_KEY:-$root/keys/kindle_ed25519}
+opts="-i $key -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new"
+# The probe gets a hard three-second limit: with the cable out, nc has been
+# seen to wait over a minute in spite of its own -G timeout.
+if perl -e 'alarm 3; exec @ARGV' sudo -n nc -z -G2 -w2 192.168.15.244 2222 >/dev/null 2>&1 </dev/null; then
+    exec sudo -n ssh $opts -p 2222 root@192.168.15.244 "$@"
+fi
+ip=$("$root/skills/kindle-send-wifi/scripts/kindle-wifi-ip" </dev/null) || exit 1
+pfx=
+nc -z -G2 -w2 "$ip" 2022 >/dev/null 2>&1 </dev/null || pfx="sudo -n"
+exec $pfx ssh $opts -p 2022 "root@$ip" "$@"

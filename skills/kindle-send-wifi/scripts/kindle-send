@@ -1,0 +1,37 @@
+#!/bin/sh
+# Send one or more books/files to the Kindle over Wi-Fi — no cable.
+# Lands them in /mnt/us/documents/ (read by KOReader and Inkwell Books).
+#
+# Usage:
+#   kindle-send book.epub
+#   kindle-send *.epub *.pdf
+#   KINDLE_DOCS=/mnt/us/foo kindle-send notes.txt    # override destination dir
+#
+# Uses a plain socket when it can; if a VPN (e.g. Tailscale) is blocking non-root LAN access,
+# it automatically falls back to `sudo -n` (needs passwordless sudo).
+# Env: KINDLE_IP, KINDLE_KEY, KINDLE_WIFI_PORT, KINDLE_DOCS (see kindle-wifi-ip).
+set -u
+DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+REPO=$(CDPATH= cd "$DIR/../../.." && pwd -P)
+KEY="${KINDLE_KEY:-$REPO/keys/kindle_ed25519}"
+PORT="${KINDLE_WIFI_PORT:-2022}"
+DEST="${KINDLE_DOCS:-/mnt/us/documents/}"
+
+[ "$#" -ge 1 ] || { echo "usage: kindle-send <file> [file ...]" >&2; exit 2; }
+for f in "$@"; do
+  [ -e "$f" ] || { echo "kindle-send: no such file: $f" >&2; exit 2; }
+done
+
+IP=$("$DIR/kindle-wifi-ip") || exit 1
+
+PFX=
+nc -z -G2 -w2 "$IP" "$PORT" >/dev/null 2>&1 || PFX="sudo -n"
+[ -n "$PFX" ] && echo "kindle-send: (a VPN is blocking non-root LAN — using sudo)"
+
+echo "kindle-send: sending $# file(s) → root@$IP:$DEST"
+$PFX scp -i "$KEY" -o IdentitiesOnly=yes -o ConnectTimeout=10 \
+    -o StrictHostKeyChecking=accept-new -P "$PORT" -p "$@" "root@$IP:$DEST" || {
+  echo "kindle-send: transfer failed." >&2
+  exit 1
+}
+echo "kindle-send: done — open the book in KOReader or Inkwell Books on the device."

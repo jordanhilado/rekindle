@@ -1,0 +1,15 @@
+#!/bin/sh
+# Screenshot the Kindle: dev/shot [file.png]   (default: out/shot.png)
+#
+# It reads the framebuffer (1448 rows of 1088 grey bytes, 1072 of them
+# visible), so it shows what a program drew, not what the E-ink panel made of
+# it: ghosting and how a grey really looks can only be judged on the Kindle.
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/../out/shot.png}
+mkdir -p "$(dirname "$out")"
+"$here/kindle-sh" 'dd if=/dev/fb0 bs=1088 count=1448 2>/dev/null' </dev/null > "$out.raw" || exit 1
+uv run -q --with pillow --with numpy python3 -c '
+import sys, numpy as np
+from PIL import Image
+a = np.fromfile(sys.argv[1], dtype=np.uint8).reshape(1448, 1088)[:, :1072]
+Image.fromarray(a, "L").save(sys.argv[2])' "$out.raw" "$out" && rm -f "$out.raw" && echo "$out"

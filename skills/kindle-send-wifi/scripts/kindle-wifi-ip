@@ -1,0 +1,94 @@
+#!/bin/sh
+# Resolve the Kindle's CURRENT Wi-Fi IP and print it on stdout.
+# Order:  $KINDLE_IP  >  cached IP (if it still answers)  >  scan the active subnet.
+# Caches the discovered IP so the next send is instant. Exits 1 if no Kindle is found.
+#
+# Why this exists: the Kindle gets its Wi-Fi IP from your router's DHCP, so it can change
+# between boots. This finds it by looking for an SSH host on the Inkwell Wi-Fi port that
+# accepts your Kindle key. Set a DHCP reservation on your router to make it never move
+# (see SKILL.md), then export KINDLE_IP to skip the scan entirely.
+#
+# VPN NOTE: a VPN such as Tailscale (a utun interface) re-triggers macOS "scoped routing",
+# so NON-root sockets to the LAN fail with "No route to host" even though the Kindle is
+# right there. Root bypasses it. This script therefore tries direct first and automatically
+# falls back to `sudo -n` (needs passwordless sudo — see the kindle-pw4-jailbreak skill).
+#
+# Overridable via env: KINDLE_IP, KINDLE_KEY, KINDLE_WIFI_PORT, KINDLE_IP_CACHE.
+set -u
+
+# Defaults are relative to the rekindle checkout these scripts sit in. Run from
+# a copy somewhere else, set KINDLE_KEY and KINDLE_IP_CACHE.
+REPO=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+KEY="${KINDLE_KEY:-$REPO/keys/kindle_ed25519}"
+PORT="${KINDLE_WIFI_PORT:-2022}"
+CACHE="${KINDLE_IP_CACHE:-$REPO/.kindle-wifi-ip}"
+
+# $1=ip $2=sudo-prefix ("" or "sudo -n") : is this the Kindle? (key auth + armv7l + Inkwell init)
+is_kindle() {
+  [ -f "$KEY" ] || return 1
+  out=$($2 ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null \
+        -p "$PORT" "root@$1" 'test -e /sbin/own-init && uname -m' 2>/dev/null) || return 1
+  [ "$out" = armv7l ]
+}
+
+# $1=sudo-prefix : parallel-probe port $PORT across $prefix.1-254, write open IPs to $hits
+do_scan() {
+  : >"$hits"
+  if [ -n "$1" ]; then
+    # run the whole parallel scan as root in ONE sudo (a VPN blocks non-root LAN sockets)
+    $1 sh -c 'p=$1; port=$2; o=$3; i=1
+      while [ $i -le 254 ]; do
+        ( nc -z -G1 -w1 "$p.$i" "$port" >/dev/null 2>&1 && echo "$p.$i" >>"$o" ) &
+        i=$((i + 1))
+      done; wait' _ "$prefix" "$PORT" "$hits"
+  else
+    i=1
+    while [ $i -le 254 ]; do
+      ( nc -z -G1 -w1 "$prefix.$i" "$PORT" >/dev/null 2>&1 && echo "$prefix.$i" >>"$hits" ) &
+      i=$((i + 1))
+    done; wait
+  fi
+}
+
+emit() { printf '%s\n' "$1" >"$CACHE" 2>/dev/null || true; echo "$1"; exit 0; }
+
+# 1) explicit override — trust it
+if [ "${KINDLE_IP:-}" ]; then echo "$KINDLE_IP"; exit 0; fi
+
+# 2) cached IP, if it still verifies (try direct, then as root)
+if [ -r "$CACHE" ]; then
+  ip=$(cat "$CACHE" 2>/dev/null)
+  if [ "${ip:-}" ]; then
+    is_kindle "$ip" ""        && emit "$ip"
+    is_kindle "$ip" "sudo -n" && emit "$ip"
+  fi
+fi
+
+# 3) scan this Mac's active subnet (/24)
+iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')
+[ "${iface:-}" ] || iface=en0
+myip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
+if [ -z "${myip:-}" ]; then
+  echo "kindle-wifi-ip: no IPv4 on $iface — is this Mac on Wi-Fi?" >&2
+  exit 1
+fi
+prefix=${myip%.*}
+hits=$(mktemp "${TMPDIR:-/tmp}/kindlescan.XXXXXX")
+
+echo "kindle-wifi-ip: scanning $prefix.0/24 on port $PORT for the Kindle…" >&2
+for mode in "" "sudo -n"; do
+  do_scan "$mode"
+  while IFS= read -r cand; do
+    [ "${cand:-}" ] || continue
+    if is_kindle "$cand" "$mode"; then
+      [ -n "$mode" ] && echo "kindle-wifi-ip: (used sudo — a VPN is blocking non-root LAN access)" >&2
+      rm -f "$hits"; emit "$cand"
+    fi
+  done <"$hits"
+done
+rm -f "$hits"
+
+echo "kindle-wifi-ip: no Kindle found on $prefix.0/24." >&2
+echo "  Check: Inkwell is awake, Wi-Fi SSH is ON, and it's on THIS network." >&2
+exit 1

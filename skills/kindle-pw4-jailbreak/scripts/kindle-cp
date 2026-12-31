@@ -1,0 +1,11 @@
+#!/bin/sh
+# Copy a local file onto a jailbroken Kindle PW4 over direct USB SSH.
+# Usage:  kindle-cp <localfile> [remotedir=/mnt/us/documents/]
+# From a rekindle checkout the key is found by itself (keys/kindle_ed25519);
+# anywhere else, set KINDLE_KEY.
+REPO=$(CDPATH= cd "$(dirname "$0")/../../.." && pwd -P)
+KEY="${KINDLE_KEY:-$REPO/keys/kindle_ed25519}"
+IP=192.168.15.244
+PORT=2222
+exec sudo -n scp -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+  -p -P "$PORT" "$1" "root@$IP:${2:-/mnt/us/documents/}"
